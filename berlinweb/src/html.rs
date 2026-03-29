@@ -380,7 +380,7 @@ pub const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
         <form action="/login" method="POST">
             <input type="password" name="password" placeholder="Password" required>
             <input type="text" name="otp_code" placeholder="000000 (OTP)" inputmode="numeric" pattern="[0-9]{6}" required>
-            <button type="submit">Sigin</button>
+            <button type="submit">Sign In</button>
         </form>
         <div id="msg" class="error">Bad credentials</div>
     </div>
