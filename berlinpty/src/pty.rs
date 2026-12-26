@@ -1,29 +1,111 @@
 //! PTY agent runtime helpers.
 //!
-//! Connects to the hub, performs the initial handshake, spawns a local
-//! pseudo-terminal (PowerShell on Windows, bash on Unix), and bridges I/O
-//! between the PTY and the hub over an XOR-encrypted TCP channel.
-//!
-use berlinproto::handshake::AgentInfo;
-use berlinproto::xor::XorCipher;
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+//! Connects to the hub over TLS, performs an authenticated length-prefixed
+//! handshake, spawns a local pseudo-terminal (PowerShell on Windows, bash on
+//! Unix), and bridges I/O over the TLS channel using bounded queues.
 use std::env;
 use std::error::Error;
+use std::fs;
 use std::io::{Read, Write};
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::{Engine as _, engine::general_purpose};
+use berlinproto::handshake::{AgentHandshake, AgentInfo, write_handshake};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use rustls::RootCertStore;
+use rustls_pki_types::{CertificateDer, ServerName, pem::PemObject};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
 
-/// Connect to hub server and establish PTY shell session with encryption
-///
-/// # Arguments
-/// * `servidor_addr` - Hub server address (e.g., "127.0.0.1:80")
-pub async fn run(servidor_addr: String) -> Result<(), Box<dyn std::error::Error>> {
-    let mut stream = TcpStream::connect(servidor_addr).await?;
-    send_handshake(&mut stream).await?;
+const CHANNEL_CAPACITY: usize = 256;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-    let (mut tcp_read, mut tcp_write) = stream.into_split();
-    println!("✅ Agent connected to Hub.");
+fn decode_maybe_b64(val: String) -> String {
+    let trimmed = val.trim();
+    if trimmed.contains("-----BEGIN ") {
+        return trimmed.to_string();
+    }
+    general_purpose::STANDARD
+        .decode(trimmed)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .filter(|s| s.contains("-----BEGIN "))
+        .unwrap_or(val)
+}
+
+fn load_optional_ca_cert() -> Result<Option<String>, Box<dyn Error>> {
+    if let Ok(path) = env::var("BERLINRC_CA_CERT_FILE") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some(decode_maybe_b64(fs::read_to_string(trimmed)?)));
+        }
+    }
+    if let Ok(val) = env::var("BERLINRC_CA_CERT")
+        && !val.trim().is_empty()
+    {
+        return Ok(Some(decode_maybe_b64(val)));
+    }
+    Ok(None)
+}
+
+fn build_tls_connector() -> Result<TlsConnector, Box<dyn Error>> {
+    let mut root_store = RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    if let Some(ca_pem) = load_optional_ca_cert()? {
+        for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+            root_store.add(cert?)?;
+        }
+    }
+
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
+fn extract_server_name(addr: &str) -> Result<ServerName<'static>, Box<dyn Error>> {
+    if let Ok(override_name) = env::var("BERLINRC_TLS_SERVER_NAME") {
+        let trimmed = override_name.trim();
+        if !trimmed.is_empty() {
+            return Ok(ServerName::try_from(trimmed.to_string())?);
+        }
+    }
+
+    // Handle bracketed IPv6 "[::1]:8080" or standard "host:port"
+    let host = if let Some(rest) = addr.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(addr)
+    } else {
+        addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr)
+    };
+
+    Ok(ServerName::try_from(host.to_string())?)
+}
+
+/// Connect to hub server over TLS and establish an authenticated PTY shell session.
+pub async fn run(servidor_addr: String, agent_token: String) -> Result<(), Box<dyn Error>> {
+    let connector = build_tls_connector()?;
+    let server_name = extract_server_name(&servidor_addr)?;
+
+    let tcp_stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(&servidor_addr))
+        .await
+        .map_err(|_| "TCP connect timed out")??;
+
+    let mut tls_stream = timeout(CONNECT_TIMEOUT, connector.connect(server_name, tcp_stream))
+        .await
+        .map_err(|_| "TLS handshake timed out")??;
+
+    send_handshake(&mut tls_stream, agent_token).await?;
+
+    let (mut tcp_read, mut tcp_write) = tokio::io::split(tls_stream);
+    println!("✅ Agent authenticated and connected to Hub over TLS.");
 
     // Initialize pseudo-terminal with standard shell size
     let pty_system = native_pty_system();
@@ -33,6 +115,7 @@ pub async fn run(servidor_addr: String) -> Result<(), Box<dyn std::error::Error>
         ..Default::default()
     })?;
     println!("✅ Native pty system.");
+
     // Spawn appropriate shell based on OS (PowerShell on Windows, Bash on Unix)
     let cmd = if cfg!(windows) {
         let mut c = CommandBuilder::new("powershell.exe");
@@ -53,40 +136,31 @@ pub async fn run(servidor_addr: String) -> Result<(), Box<dyn std::error::Error>
     println!("✅ PTY process spawned.");
     drop(pair.slave);
 
-    // Create channel for PTY output and initialize XOR ciphers for encryption
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let mut encryptor = XorCipher::new(); // Encryptor: PTY -> TCP
-    let mut decryptor = XorCipher::new(); // Decryptor: TCP -> PTY
+    // Bounded channel for PTY output to prevent unbounded memory growth
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(CHANNEL_CAPACITY);
     let mut pty_reader = pair.master.try_clone_reader()?;
 
-    // Spawn thread to read PTY output and send to channel
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok(n) = pty_reader.read(&mut buf) {
             if n == 0 {
                 break;
             }
-            let data = buf[..n].to_vec();
-
-            // Send PTY output to channel for encryption and transmission
-            if tx.send(data).is_err() {
+            if tx.blocking_send(buf[..n].to_vec()).is_err() {
                 break;
             }
         }
         println!("Read thread PTY finalized.");
     });
 
-    // Task to encrypt PTY output and send to TCP
     let tcp_writer_task = tokio::spawn(async move {
-        while let Some(mut data) = rx.recv().await {
-            encryptor.apply(&mut data);
+        while let Some(data) = rx.recv().await {
             if tcp_write.write_all(&data).await.is_err() {
                 break;
             }
         }
     });
 
-    // Task to receive encrypted data from TCP and write to PTY
     let mut pty_writer = pair.master.take_writer()?;
     let tcp_reader_task = tokio::spawn(async move {
         let mut buf = [0u8; 4096];
@@ -94,12 +168,7 @@ pub async fn run(servidor_addr: String) -> Result<(), Box<dyn std::error::Error>
             match tcp_read.read(&mut buf).await {
                 Ok(0) => break,
                 Ok(n) => {
-                    let mut data = buf[..n].to_vec();
-
-                    // Decrypt received data and write to PTY
-                    decryptor.apply(&mut data);
-
-                    if pty_writer.write_all(&data).is_err() {
+                    if pty_writer.write_all(&buf[..n]).is_err() {
                         break;
                     }
                 }
@@ -108,37 +177,45 @@ pub async fn run(servidor_addr: String) -> Result<(), Box<dyn std::error::Error>
         }
     });
 
-    // Wait for either task to complete, indicating connection or process failure
     tokio::select! {
         _ = tcp_writer_task => println!("Out: Error writing to server."),
-        _ = tcp_reader_task => println!("Out: Net conecc."),
+        _ = tcp_reader_task => println!("Out: Network connection closed."),
     }
-    // 3. NETEJA CRÍTICA: Matem el procés fill (PowerShell/Bash)
-    println!("🛑 Closing PTY process...");
-    
-    let _= child.kill();
-    // Opcional: A Windows, ConPTY a vegades necessita un segon per alliberar el terminal
-    #[cfg(windows)]
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    Ok(())
 
+    println!("🛑 Closing PTY process...");
+    let _ = child.kill();
+
+    #[cfg(windows)]
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    Ok(())
 }
-async fn send_handshake(stream: &mut TcpStream) -> Result<(), Box<dyn Error>> {
-    let info = AgentInfo {
-        os: env::consts::OS.to_string(), // Retorna "windows", "linux", "macos", etc.
-        arch: env::consts::ARCH.to_string(), // Retorna "x86_64", "aarch64", etc.
-        hostname: hostname::get()?.to_string_lossy().into_owned(),
+
+async fn send_handshake<S>(stream: &mut S, token: String) -> Result<(), Box<dyn Error>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let handshake = AgentHandshake {
+        token,
+        info: AgentInfo {
+            os: env::consts::OS.to_string(),
+            arch: env::consts::ARCH.to_string(),
+            hostname: hostname::get()?.to_string_lossy().into_owned(),
+        },
     };
 
-    let mut payload = serde_json::to_vec(&info)?;
-    let mut encryptor = XorCipher::new(); // Encryptor: PTY -> TCP
-    encryptor.apply(&mut payload);
-    stream.write_all(&payload).await?;
-    drop(encryptor);
-    // ESPERA UNA RESPOSTA DEL HUB (1 byte de confirmació)
-    let mut ack = [0u8; 1];
-    stream.read_exact(&mut ack).await?;
+    write_handshake(stream, &handshake)
+        .await
+        .map_err(|e| format!("Failed to send handshake: {}", e))?;
 
-    //println!("📡 Hub ha confirmat el registre. Iniciant PTY...");
+    let mut ack = [0u8; 1];
+    timeout(CONNECT_TIMEOUT, stream.read_exact(&mut ack))
+        .await
+        .map_err(|_| "Timed out waiting for Hub ACK")??;
+
+    if ack[0] != 1 {
+        return Err("Hub rejected agent authentication token".into());
+    }
+
     Ok(())
 }

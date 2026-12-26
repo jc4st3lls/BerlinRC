@@ -1,53 +1,62 @@
 #![windows_subsystem = "windows"]
 
-//! PTY (Pseudo-Terminal) Agent for remote shell access
-//! 
-//! This agent connects to a hub server and provides PTY access over TCP
-
-
-
-//! PTY agent binary entrypoint.
+//! PTY (Pseudo-Terminal) Agent for remote shell access.
 //!
-//! Starts the agent process which repeatedly attempts to connect to the
-//! hub server and spawns a pseudo-terminal session on successful handshake.
-//! The actual PTY logic lives in the `pty` module; this file keeps the
-//! runtime loop and reconnect behavior minimal and portable.
-//!
+//! Connects to the BerlinRC Hub over TLS with token authentication and
+//! spawns a local pseudo-terminal session.
 mod pty;
 
-/// Entry point for the PTY agent
-/// 
-/// Connects to a hub server (default: 127.0.0.1:80) and spawns shell sessions
-use tokio::time::{sleep, Duration};
+use std::env;
+use std::fs;
+
+use tokio::time::{Duration, sleep};
+
+fn load_agent_token() -> String {
+    if let Ok(path) = env::var("BERLINRC_AGENT_TOKEN_FILE") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return fs::read_to_string(trimmed)
+                .unwrap_or_else(|e| panic!("Failed to read BERLINRC_AGENT_TOKEN_FILE ({}): {}", trimmed, e))
+                .trim()
+                .to_string();
+        }
+    }
+    env::var("BERLINRC_AGENT_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .expect("Missing required BERLINRC_AGENT_TOKEN (or BERLINRC_AGENT_TOKEN_FILE)")
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().collect();
-    let mut servidor_addr = "127.0.0.1:80".to_string();
-    
-    if args.len() >= 2 {
-        servidor_addr = args[1].clone();
-    }
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
-    println!("🚀 Agent started to: {}", servidor_addr);
+    let args: Vec<String> = env::args().collect();
+    let servidor_addr = if args.len() >= 2 {
+        args[1].clone()
+    } else {
+        env::var("BERLINRC_HUB_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string())
+    };
 
-    let mut attempts = 0;
+    let agent_token = load_agent_token();
+
+    println!("🚀 Agent started (TLS) to: {}", servidor_addr);
+
+    let mut attempts = 0u64;
 
     loop {
         attempts += 1;
         println!("🔄 Connecting.. #{}...", attempts);
-        match pty::run(servidor_addr.clone()).await {
+        match pty::run(servidor_addr.clone(), agent_token.clone()).await {
             Ok(_) => {
-                // Si pty::run acaba con éxito (por ejemplo, cierre voluntario)
-                println!("✅ Connection closed!!!");
+                println!("✅ Connection closed.");
             }
             Err(e) => {
-                // Si pty::run falla (servidor caído, timeout, etc.)
                 eprintln!("⚠️ Connection Error: {}", e);
             }
         }
 
-        // Si llegamos aquí, es que la conexión ha fallado o se ha cortado
         println!("⏳ Reconnect in 10 seconds...");
         sleep(Duration::from_secs(10)).await;
     }

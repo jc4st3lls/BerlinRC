@@ -3,13 +3,30 @@ services:
     build:
       context: .
       dockerfile: Dockerfile_web
-      args:
-        - WEBPORT=${WEB_PORT}  # Aquí passes el valor a l'ARG del Dockerfile
-        - HUBPORT=${HUB_PORT}
+    environment:
+      - BERLINRC_WEB_PORT=${WEB_PORT:-8443}
+      - BERLINRC_HUB_PORT=${HUB_PORT:-8080}
+      - BERLINRC_PASSWORD_HASH=${BERLINRC_PASSWORD_HASH:-}
+      - BERLINRC_PASSWORD=${BERLINRC_PASSWORD:-}
+      - BERLINRC_OTP_SECRET=${BERLINRC_OTP_SECRET:-}
+      - BERLINRC_AGENT_TOKEN=${BERLINRC_AGENT_TOKEN:?Set BERLINRC_AGENT_TOKEN in .env}
+      - BERLINRC_CERT=${BERLINRC_CERT:?Set BERLINRC_CERT in .env}
+      - BERLINRC_KEY=${BERLINRC_KEY:?Set BERLINRC_KEY in .env}
+      - BERLINRC_ENABLE_2FA_SETUP=${BERLINRC_ENABLE_2FA_SETUP:-false}
     ports:
-      - 8443:${WEB_PORT}
-      - 8080:${HUB_PORT}
+      - "8443:${WEB_PORT:-8443}"
+      - "127.0.0.1:8080:${HUB_PORT:-8080}"
+    restart: unless-stopped
+
   berlinpty:
     build:
       context: .
       dockerfile: Dockerfile_pty
+    depends_on:
+      - berlinweb
+    environment:
+      - BERLINRC_AGENT_TOKEN=${BERLINRC_AGENT_TOKEN:?Set BERLINRC_AGENT_TOKEN in .env}
+      - BERLINRC_CA_CERT=${BERLINRC_CA_CERT:-}
+      - BERLINRC_TLS_SERVER_NAME=${BERLINRC_TLS_SERVER_NAME:-localhost}
+    command: ["berlinweb:${HUB_PORT:-8080}"]
+    restart: unless-stopped

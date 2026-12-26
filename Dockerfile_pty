@@ -1,26 +1,33 @@
-FROM rust:1.89-bullseye AS builder
+FROM rust:1.101-bookworm AS builder
 
-WORKDIR /usr/src/berlinproto
-COPY berlinproto .
-WORKDIR /usr/src/berlinpty
-COPY berlinpty .
-RUN cargo build --release
+WORKDIR /usr/src/berlinrc
+COPY Cargo.toml Cargo.lock ./
+COPY berlinproto ./berlinproto
+COPY berlinpty ./berlinpty
+COPY berlinweb ./berlinweb
 
-FROM debian:bullseye-slim
+RUN cargo build --release --locked -p berlinpty
 
-# Instal·lem NOMÉS les llibreries que necessita el PTY i Bash
-RUN apt-get update && apt-get install -y \
+FROM debian:bookworm-slim AS final
+ARG UID=10001
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
+    ca-certificates \
     ncurses-base \
     libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=builder /usr/src/berlinrc/target/release/berlinpty /usr/local/bin/berlinpty
 
-COPY --from=builder /usr/src/berlinpty/target/release/berlinpty /usr/local/bin/berlinpty
-RUN chmod +x /usr/local/bin/berlinpty
+RUN adduser \
+    --disabled-password \
+    --gecos "" \
+    --shell "/bin/bash" \
+    --uid "${UID}" \
+    appuser
 
-
+USER appuser
+WORKDIR /home/appuser
 ENTRYPOINT ["berlinpty"]
-CMD ["berlinweb:80"]
-
-
+CMD ["berlinweb:8080"]

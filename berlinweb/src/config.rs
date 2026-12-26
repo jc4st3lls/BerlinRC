@@ -1,109 +1,175 @@
-//! Configuration loader and defaults for the berlinweb server.
+//! Configuration loader for the berlinweb server.
 //!
-//! Exposes a lazily-initialized `CONFIG` which reads values from environment
-//! variables (with sensible defaults). Fields include authentication
-//! settings (`password`, `otp_secret`) and TLS assets (`cert`, `key`), plus
-//! listening ports (`web_port`, `hub_port`).
-//!
+//! Exposes a lazily-initialized `CONFIG` (using `std::sync::LazyLock`) which
+//! reads required authentication and TLS settings from environment variables
+//! (or secret files). No insecure default passwords or private keys are
+//! embedded in the binary.
 use std::env;
+use std::fs;
+use std::sync::LazyLock;
 
+use argon2::{
+    Argon2,
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+};
 use base64::{Engine as _, engine::general_purpose};
 use berlinproto::otp::generate_otp_secret;
-use once_cell::sync::Lazy;
 
-/// Default password for authentication
-const DEFAULT_PASSWORD: &str = "12345678";
+const DEFAULT_WEB_PORT: u16 = 8443;
+const DEFAULT_HUB_PORT: u16 = 8080;
 
-const DEFAULT_CERT: &str = "-----BEGIN CERTIFICATE-----
-MIIC7DCCAdSgAwIBAgIQX/mmkaVZi4lBSkSMqM+TNDANBgkqhkiG9w0BAQsFADAU
-MRIwEAYDVQQDEwlsb2NhbGhvc3QwHhcNMjIwNjE1MDgwNzQ3WhcNMjcwNjE1MDAw
-MDAwWjAUMRIwEAYDVQQDEwlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEBAQUAA4IB
-DwAwggEKAoIBAQC1uejE09rrdmbAXcMXQW4iT1Uj090qK3bTZVpT4BfY5Ci35wbW
-leKvTXrVohcJBkcJdeUoIyWQRgdQdHhILBr0evam5bwT2QuCVvCJJay7Oo2+M9wW
-y+waIUoicLFifQZvEKJRfvJGsfsNvlX9HL6uU6+VQhBYd8ytFSeuECFU/YtsYr/H
-cLsxFiNriFcP0Q4eoxTn6QHrUmQBDI/kAswncfW9Wt0fbem5tbuUWNmAWyNw0BAh
-M6ENbmhPsCp/lFBcJ0AT5CPaAZgwUh6wlCPzwlXa15rBFdf3zFDxb1fiZHnWXidk
-uQ0VRL8kZCuD0kO1lQoU38hCoZRYuK1YJO45AgMBAAGjOjA4MAsGA1UdDwQEAwIE
-sDATBgNVHSUEDDAKBggrBgEFBQcDATAUBgNVHREEDTALgglsb2NhbGhvc3QwDQYJ
-KoZIhvcNAQELBQADggEBAEj4X8jRsnS+qF+dSv2y5aKCwwWneXr8fASq4VlFLg/X
-XBlrlDP1rK3EsGf71Y4L+IMOvxlDB3f5m7jHrLOungk90tBbiikvUsBVfhTsWUtV
-79SOi58r+YmQza0zsN9uTmvpLkKd/bRhTX0BS1Pcno+MYUWr+Bqrn11Ubvxob2SY
-5sfqd8YmS0glU5UunL/JKmNQwmOpNUA7VzlLazNJb3td1U8fzN0CvITykxKS+Zt5
-qD813jTP8879eewxXqmF2tNYy8CDW8ckQNatzAQIdJxjdnlTh5HjhxPGFwz4rBI8
-5n9NbvgWzWHv0dzSGDuKiN1gJ6HRLm3QsX/Hb3i3VsM=
------END CERTIFICATE-----";
-
-/// Default SSL/TLS private key for HTTPS
-const DEFAULT_KEY: &str = "-----BEGIN PRIVATE KEY-----
-MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC1uejE09rrdmbA
-XcMXQW4iT1Uj090qK3bTZVpT4BfY5Ci35wbWleKvTXrVohcJBkcJdeUoIyWQRgdQ
-dHhILBr0evam5bwT2QuCVvCJJay7Oo2+M9wWy+waIUoicLFifQZvEKJRfvJGsfsN
-vlX9HL6uU6+VQhBYd8ytFSeuECFU/YtsYr/HcLsxFiNriFcP0Q4eoxTn6QHrUmQB
-DI/kAswncfW9Wt0fbem5tbuUWNmAWyNw0BAhM6ENbmhPsCp/lFBcJ0AT5CPaAZgw
-Uh6wlCPzwlXa15rBFdf3zFDxb1fiZHnWXidkuQ0VRL8kZCuD0kO1lQoU38hCoZRY
-uK1YJO45AgMBAAECggEABi+w+9pWboOWVeAbPxRsImDe/hw9QC1Am0us+oP7a9fA
-hxonQnDRybPyhYlCDX2YN3s69NXVdobbwuJkIdjWhhIViXLypx5RZPt+rryIl8sT
-fjEXwfLpM66Ebo21jCvDZ06CqBGRP9TZPguHs9khqJ+Sr5sTIV/aqN26fxNvfwwf
-z/fYnI6HbhsSV4mdsIdWfbUr+W83zLHFKkjz6a5bbnC05DnU1nMjHQttrS82TgTg
-XLCwCkduILBV3pp9AU6apeOXodgHphKvT5AxWBhlsysC7tc/X+l+LTz5EMU/KsPM
-zHFOQmsy2DWvNz1hHrKZNlWxW22oYLjEslGgecblvQKBgQDFhanG5rh9J5qq1t2A
-ADfiqkomDFqFZA5eWc+uveNoBFk+cWp+Rm9flcO/Q/TfUTr0tx4FJX/LXaoGpWrL
-cmjWq9leFcrCPf1oeJJYHZllvhUe9gn2GcGqAN8eUOhBHOldQaLDq9g1fKLHtLNc
-LRmNIuIF8nBIuqjqJKH8WMuWEwKBgQDrhxAc+hAGbUEg2CSs0Uml4lA/rz4FqSpV
-vXwybn8xGRkFrSlHEBNb4Gl4DjHG3aJ9uIrUmNn/q5VFccZG3QVidAjcNIcjLOc5
-5totlWs35B/zGGsqbhXco9UuS88K1h96pT5ZipUxoCUwIUAWW7AeFQ//El6JszbP
-QbTWA6qkAwKBgQC/8kdtYbKw9PapxEnV5OBqJcAOv3yMGhKYf8CB+EfwQiGTu9WY
-RsxeYASsbtac2axoOTc0Gx/YOfpLoR5p/JGC49dFRfoWzvTePCVC+eii5ZhS0RgX
-DyqTEWvBYzCAbh8dn/YTHoDqYWcymRifn7gv3lE1JEcXdkVF3DmKJ6QX/wKBgGQy
-9IbvV2v0hPWdHpUrAGMDEdLWEdPEsQ8C6thlq9TOcZe5oErsKuA2a4g4ubJ5zcwg
-e2eQk4WykHGXwpuZIdZNuQs9iZRMYR5/+KfV3mRLt8/qvoSxirlwNZxZgf6BM6kw
-rYLYczpGgCumqaYZYaaanVCNlwyL4rBvqqg1rR3TAoGBAIZZB8OCwZx1Az1I7x5t
-I8Bkq6BFIHx9fogsU75mepGnYxcXx0m5u6UhT1YqnXm/HSpXjPfWIJERs+FJm67H
-/eTNqR9sgC6pBfRT39nGWX6Ap5LYKxsXq29y476u3DeL4BZ4DUWBEBExG0h5y9RQ
-FQKp3EYkGtce1TBY0rqQtgmM
------END PRIVATE KEY-----";
-
-const DEFAULT_WEB_PORT: u16 = 443;
-const DEFAULT_HUB_PORT: u16 = 80;
-
-/// Application configuration containing authentication and TLS settings
+/// Application configuration containing authentication and TLS settings.
 pub struct Config {
-    /// Authentication password
-    pub password: String,
-    /// One-Time Password secret for 2FA
+    /// Argon2id PHC password hash for web UI authentication.
+    pub password_hash: String,
+    /// Base32 One-Time Password secret for 2FA.
     pub otp_secret: String,
-    /// SSL/TLS certificate
+    /// Shared secret token required from agents over TLS.
+    pub agent_token: String,
+    /// SSL/TLS certificate PEM content.
     pub cert: String,
-    /// SSL/TLS private key
+    /// SSL/TLS private key PEM content.
     pub key: String,
-    /// Web https port
+    /// Web HTTPS listen port (default: 8443).
     pub web_port: u16,
-    /// HUB tcp port
+    /// Hub TLS-TCP listen port for agents (default: 8080).
     pub hub_port: u16,
+    /// Whether `/setup-2fa` is enabled (requires authentication; default: false).
+    pub enable_2fa_setup: bool,
 }
 
-/// Global application configuration instance, lazily initialized
-pub static CONFIG: Lazy<Config> = Lazy::new(|| {
-    let decode_maybe_b64 = |val: String| -> String {
-        general_purpose::STANDARD
-            .decode(&val)
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or(val)
+impl Config {
+    /// Verify a plaintext password against the stored Argon2id hash in constant time.
+    pub fn verify_password(&self, candidate: &str) -> bool {
+        let Ok(parsed_hash) = PasswordHash::new(&self.password_hash) else {
+            return false;
+        };
+        Argon2::default()
+            .verify_password(candidate.as_bytes(), &parsed_hash)
+            .is_ok()
+    }
+}
+
+fn decode_maybe_b64(val: String) -> String {
+    let trimmed = val.trim();
+    if trimmed.contains("-----BEGIN ") {
+        return trimmed.to_string();
+    }
+    general_purpose::STANDARD
+        .decode(trimmed)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .filter(|s| s.contains("-----BEGIN "))
+        .unwrap_or(val)
+}
+
+fn load_env_or_file(var_name: &str, file_var_name: &str) -> Result<String, String> {
+    if let Ok(path) = env::var(file_var_name) {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return fs::read_to_string(trimmed)
+                .map_err(|e| format!("Failed to read {} ({}): {}", file_var_name, trimmed, e));
+        }
+    }
+    env::var(var_name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| format!("Missing required configuration: set {} or {}", var_name, file_var_name))
+}
+
+fn load_password_hash() -> String {
+    if let Ok(hash) = load_env_or_file("BERLINRC_PASSWORD_HASH", "BERLINRC_PASSWORD_HASH_FILE") {
+        let hash = hash.trim().to_string();
+        PasswordHash::new(&hash)
+            .expect("BERLINRC_PASSWORD_HASH is not a valid PHC Argon2 hash string");
+        return hash;
+    }
+
+    if let Ok(plain) = load_env_or_file("BERLINRC_PASSWORD", "BERLINRC_PASSWORD_FILE") {
+        let plain = plain.trim();
+        if plain.len() < 12 {
+            eprintln!("⚠️ WARNING: BERLINRC_PASSWORD is shorter than 12 characters. Consider using a stronger password or BERLINRC_PASSWORD_HASH.");
+        }
+        let salt_bytes: [u8; 16] = rand::random();
+        let salt = SaltString::encode_b64(&salt_bytes)
+            .expect("Failed to encode random Argon2 salt");
+        return Argon2::default()
+            .hash_password(plain.as_bytes(), &salt)
+            .expect("Failed to hash BERLINRC_PASSWORD with Argon2id")
+            .to_string();
+    }
+
+    panic!(
+        "Missing required password configuration. Set BERLINRC_PASSWORD_HASH (recommended) or BERLINRC_PASSWORD."
+    );
+}
+
+fn generate_random_token() -> String {
+    let bytes: [u8; 32] = rand::random();
+    general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Global application configuration instance, lazily initialized.
+pub static CONFIG: LazyLock<Config> = LazyLock::new(|| {
+    let password_hash = load_password_hash();
+
+    let otp_secret = match load_env_or_file("BERLINRC_OTP_SECRET", "BERLINRC_OTP_SECRET_FILE") {
+        Ok(s) => s.trim().to_string(),
+        Err(_) => {
+            let generated = generate_otp_secret();
+            eprintln!(
+                "🔐 Generated ephemeral BERLINRC_OTP_SECRET (save this for production): {}",
+                generated
+            );
+            generated
+        }
     };
 
-    Config {
-        password: env::var("BERLINRC_PASSWORD").unwrap_or_else(|_| DEFAULT_PASSWORD.into()),
-        otp_secret: env::var("BERLINRC_OTP_SECRET").unwrap_or_else(|_| generate_otp_secret()),
-        cert: decode_maybe_b64(env::var("BERLINRC_CERT").unwrap_or_else(|_| DEFAULT_CERT.into())),
-        key: decode_maybe_b64(env::var("BERLINRC_KEY").unwrap_or_else(|_| DEFAULT_KEY.into())),
-        web_port: env::var("BERLINRC_WEB_PORT")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(DEFAULT_WEB_PORT),
+    let agent_token = match load_env_or_file("BERLINRC_AGENT_TOKEN", "BERLINRC_AGENT_TOKEN_FILE") {
+        Ok(s) => s.trim().to_string(),
+        Err(_) => {
+            let generated = generate_random_token();
+            eprintln!(
+                "🔑 Generated ephemeral BERLINRC_AGENT_TOKEN (pass to berlinpty agents): {}",
+                generated
+            );
+            generated
+        }
+    };
 
-        hub_port: env::var("BERLINRC_HUB_PORT") 
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(DEFAULT_HUB_PORT),
+    let cert = decode_maybe_b64(
+        load_env_or_file("BERLINRC_CERT", "BERLINRC_CERT_FILE")
+            .expect("Missing TLS certificate: set BERLINRC_CERT or BERLINRC_CERT_FILE"),
+    );
+
+    let key = decode_maybe_b64(
+        load_env_or_file("BERLINRC_KEY", "BERLINRC_KEY_FILE")
+            .expect("Missing TLS private key: set BERLINRC_KEY or BERLINRC_KEY_FILE"),
+    );
+
+    let web_port = env::var("BERLINRC_WEB_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_WEB_PORT);
+
+    let hub_port = env::var("BERLINRC_HUB_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_HUB_PORT);
+
+    let enable_2fa_setup = env::var("BERLINRC_ENABLE_2FA_SETUP")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+
+    Config {
+        password_hash,
+        otp_secret,
+        agent_token,
+        cert,
+        key,
+        web_port,
+        hub_port,
+        enable_2fa_setup,
     }
 });

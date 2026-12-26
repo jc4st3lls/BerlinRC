@@ -26,3 +26,10 @@ target
 /target
 
 .DS_Store
+
+# Secrets and TLS private keys
+.env
+*.key
+*.pem
+*.cert
+!.env.example

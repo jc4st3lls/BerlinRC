@@ -9,6 +9,7 @@
 const KEY: &[u8] = b"@la_meva_clau_secreta_666!";
 
 /// Stream cipher using XOR with position-based key rotation
+#[deprecated(note = "Insecure obfuscation only; use TLS for agent-hub transport")]
 pub struct XorCipher {
     /// Encryption key bytes
     key: &'static [u8],
@@ -16,6 +17,7 @@ pub struct XorCipher {
     cursor: usize,
 }
 
+#[allow(deprecated)]
 impl XorCipher {
     /// Create a new XOR cipher instance
     pub fn new() -> Self {
@@ -38,6 +40,13 @@ impl XorCipher {
             *byte ^= self.key[self.cursor % self.key.len()];
             self.cursor += 1;
         }
+    }
+}
+
+#[allow(deprecated)]
+impl Default for XorCipher {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
