@@ -11,17 +11,18 @@ pub const INDEX_PAGE: &str = r#"<!DOCTYPE html>
 <head>
     <meta charset="UTF-8">
     <title>BerlinRC Agent Hub</title>
+    <link rel="icon" type="image/png" href="/assets/logo.png" />
     <link rel="stylesheet" href="/assets/xterm.css" />
     <script src="/assets/xterm.js"></script>
     <script src="/assets/addon-fit.js"></script>
 
     <style>
         :root {
-            --bg-dark: #1a1a1a;
-            --sidebar-bg: #252526;
-            --accent: #007acc;
-            --text: #cccccc;
-            --active-green: #00ff00;
+            --bg-dark: #0d1117;
+            --sidebar-bg: #161b22;
+            --accent: #00d4ff;
+            --text: #c9d1d9;
+            --active-green: #00ff88;
         }
 
         body {
@@ -36,9 +37,44 @@ pub const INDEX_PAGE: &str = r#"<!DOCTYPE html>
         #sidebar {
             width: 280px;
             background: var(--sidebar-bg);
-            border-right: 1px solid #333;
+            border-right: 1px solid #30363d;
             display: flex;
             flex-direction: column;
+        }
+
+        .sidebar-brand {
+            padding: 16px 15px;
+            border-bottom: 1px solid #30363d;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            background: #0d1117;
+        }
+
+        .brand-logo {
+            width: 40px;
+            height: 40px;
+            border-radius: 8px;
+            object-fit: cover;
+            border: 1px solid #30363d;
+        }
+
+        .brand-title {
+            font-size: 18px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            color: #ffffff;
+        }
+
+        .brand-title span {
+            color: var(--accent);
+        }
+
+        .brand-subtitle {
+            font-size: 11px;
+            color: #8b949e;
+            letter-spacing: 0.6px;
+            text-transform: uppercase;
         }
 
         .sidebar-header {
@@ -149,11 +185,20 @@ pub const INDEX_PAGE: &str = r#"<!DOCTYPE html>
 
         .placeholder {
             display: flex;
+            flex-direction: column;
             align-items: center;
             justify-content: center;
+            gap: 14px;
             height: 100%;
-            color: #555;
+            color: #8b949e;
             font-style: italic;
+        }
+
+        .placeholder img {
+            width: 120px;
+            height: 120px;
+            border-radius: 16px;
+            opacity: 0.45;
         }
 
         #agent-info-banner {
@@ -182,6 +227,13 @@ pub const INDEX_PAGE: &str = r#"<!DOCTYPE html>
 <body>
 
     <div id="sidebar">
+        <div class="sidebar-brand">
+            <img src="/assets/logo.png" alt="BerlinRC" class="brand-logo" />
+            <div>
+                <div class="brand-title">Berlin<span>RC</span></div>
+                <div class="brand-subtitle">C2C Terminal Hub</div>
+            </div>
+        </div>
         <div class="sidebar-header">
             <span>Online Agents</span>
             <div class="sidebar-actions">
@@ -195,7 +247,10 @@ pub const INDEX_PAGE: &str = r#"<!DOCTYPE html>
     <div id="terminal-container">
         <div id="agent-info-banner"></div>
         <div id="terminal">
-            <div class="placeholder">Select an Agent</div>
+            <div class="placeholder">
+                <img src="/assets/logo.png" alt="BerlinRC" />
+                <span>Select an Agent</span>
+            </div>
         </div>
     </div>
 
@@ -407,7 +462,13 @@ pub const INDEX_PAGE: &str = r#"<!DOCTYPE html>
                         const container = document.getElementById('terminal');
                         const placeholder = document.createElement('div');
                         placeholder.className = 'placeholder';
-                        placeholder.textContent = 'Sessió tancada. Selecciona un altre agent.';
+                        const img = document.createElement('img');
+                        img.src = '/assets/logo.png';
+                        img.alt = 'BerlinRC';
+                        const text = document.createElement('span');
+                        text.textContent = 'Sessió tancada. Selecciona un altre agent.';
+                        placeholder.appendChild(img);
+                        placeholder.appendChild(text);
                         container.replaceChildren(placeholder);
                         document.getElementById('agent-info-banner').style.display = 'none';
                         currentActiveId = null;
@@ -446,21 +507,25 @@ pub const LOGIN_PAGE: &str = r#"<!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
-    <title>Hub Login</title>
+    <title>BerlinRC — Login</title>
+    <link rel="icon" type="image/png" href="/assets/logo.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <style>
-        body { background: #121212; color: #e0e0e0; font-family: 'Segoe UI', sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
-        .login-card { background: #1e1e1e; padding: 2rem; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); width: 100%; max-width: 350px; }
-        h2 { text-align: center; color: #00ff41; margin-bottom: 1.5rem; font-family: monospace; }
-        input { width: 100%; padding: 12px; margin: 10px 0; border-radius: 6px; border: 1px solid #333; background: #252525; color: white; box-sizing: border-box; }
-        button { width: 100%; padding: 12px; background: #007bff; border: none; color: white; border-radius: 6px; cursor: pointer; font-weight: bold; margin-top: 10px; }
-        button:hover { background: #0056b3; }
-        .error { color: #ff4444; font-size: 0.8rem; text-align: center; display: none; }
+        body { background: #0d1117; color: #e6edf3; font-family: 'Segoe UI', sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+        .login-card { background: #161b22; border: 1px solid #30363d; padding: 2.2rem 2rem; border-radius: 14px; box-shadow: 0 14px 40px rgba(0,0,0,0.55); width: 100%; max-width: 360px; }
+        .login-logo { display: block; width: 132px; height: 132px; margin: 0 auto 1.2rem; border-radius: 16px; object-fit: cover; }
+        .login-subtitle { text-align: center; color: #8b949e; font-size: 0.85rem; margin: -0.4rem 0 1.4rem; letter-spacing: 0.5px; text-transform: uppercase; }
+        input { width: 100%; padding: 12px; margin: 8px 0; border-radius: 6px; border: 1px solid #30363d; background: #0d1117; color: #e6edf3; box-sizing: border-box; font-size: 0.95rem; }
+        input:focus { outline: none; border-color: #00d4ff; }
+        button { width: 100%; padding: 12px; background: #00a8cc; border: none; color: #0d1117; border-radius: 6px; cursor: pointer; font-weight: 700; margin-top: 12px; font-size: 0.95rem; transition: background 0.15s; }
+        button:hover { background: #00d4ff; }
+        .error { color: #ff6b6b; font-size: 0.82rem; text-align: center; display: none; margin-top: 12px; }
     </style>
 </head>
 <body>
     <div class="login-card">
-        <h2>HUB_AUTH</h2>
+        <img src="/assets/logo.png" alt="BerlinRC" class="login-logo" />
+        <div class="login-subtitle">Secure C2C Hub Authentication</div>
         <form action="/login" method="POST">
             <input type="password" name="password" placeholder="Password" autocomplete="current-password" required>
             <input type="text" name="otp_code" placeholder="000000 (OTP)" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" required>
@@ -490,13 +555,15 @@ pub async fn setup_2fa(qr_png_b64: &str, otp_secret: &str) -> String {
     let safe_qr = escape_html(qr_png_b64);
     let safe_secret = escape_html(otp_secret);
     format!(
-        "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>2FA Configuration</title></head>\
-        <body style='background:#1a1a1a;color:white;text-align:center;padding:50px;font-family:sans-serif;'>\
+        "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>BerlinRC — 2FA Configuration</title>\
+        <link rel='icon' type='image/png' href='/assets/logo.png' /></head>\
+        <body style='background:#0d1117;color:#e6edf3;text-align:center;padding:50px;font-family:sans-serif;'>\
+            <img src='/assets/logo.png' alt='BerlinRC' style='width:96px;height:96px;border-radius:14px;margin-bottom:12px;' />\
             <h2>2FA Configuration</h2>\
             <p>Scan Code with Google Authenticator, Microsoft Authenticator, Authy ...:</p>\
             <img src='data:image/png;base64,{}' style='border:10px solid white; border-radius:10px;' />\
             <p style='margin-top:20px;'>Manual Key: <code>{}</code></p>\
-            <br><a href='/' style='color:#007bff;'>Back to Dashboard</a>\
+            <br><a href='/' style='color:#00d4ff;'>Back to Dashboard</a>\
         </body></html>",
         safe_qr, safe_secret
     )

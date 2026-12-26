@@ -61,6 +61,7 @@ const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const XTERM_CSS: &str = include_str!("../assets/xterm.css");
 const XTERM_JS: &str = include_str!("../assets/xterm.js");
 const ADDON_FIT_JS: &str = include_str!("../assets/addon-fit.js");
+const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 
 /// Represents a terminal session for an agent.
 pub(crate) struct ShellSession {
@@ -233,6 +234,7 @@ pub async fn run() {
         .route("/assets/xterm.css", get(serve_xterm_css))
         .route("/assets/xterm.js", get(serve_xterm_js))
         .route("/assets/addon-fit.js", get(serve_addon_fit_js))
+        .route("/assets/logo.png", get(serve_logo_png))
         .layer(axum::middleware::from_fn(security_headers_middleware))
         .with_state(state);
 
@@ -300,6 +302,16 @@ async fn serve_addon_fit_js() -> impl IntoResponse {
             (header::CACHE_CONTROL, "public, max-age=86400"),
         ],
         ADDON_FIT_JS,
+    )
+}
+
+async fn serve_logo_png() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        LOGO_PNG,
     )
 }
 

@@ -2,7 +2,7 @@ services:
   berlinweb:
     build:
       context: .
-      dockerfile: Dockerfile_web
+      dockerfile: Dockerfile.web
     environment:
       - BERLINRC_WEB_PORT=${WEB_PORT:-8443}
       - BERLINRC_HUB_PORT=${HUB_PORT:-8080}
@@ -21,7 +21,7 @@ services:
   berlinpty:
     build:
       context: .
-      dockerfile: Dockerfile_pty
+      dockerfile: Dockerfile.pty
     depends_on:
       - berlinweb
     environment:
